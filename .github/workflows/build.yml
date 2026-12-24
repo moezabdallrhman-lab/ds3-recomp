@@ -1,0 +1,57 @@
+# .github/workflows/build.yml
+# Edits run-bionic.sh inside the released v0.5 APK (patches 0542 + 0543) and signs it again.
+# It does not compile from source.
+name: Patch APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "Link of ds3-recomp-v0.5.apk"
+        default: "https://github.com/Lazaer-YZY/ds3-recomp/releases/download/v0.5/ds3-recomp-v0.5.apk"
+
+permissions:
+  contents: read
+
+jobs:
+  patch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download APK
+        env:
+          APK_URL: ${{ inputs.apk_url }}
+        run: curl -fL --retry 3 -o in.apk "$APK_URL"
+
+      - name: Patch run-bionic.sh
+        run: |
+          python3 - in.apk unsigned.apk <<'PY'
+          import sys, io, tarfile, zipfile, hashlib, subprocess
+          EDITS = [('        powervr) ds3_how="PowerVR: ${ds3_soc:-/dev/pvrsrvkm}" ;;\n    esac\n', '        powervr) ds3_how="PowerVR: ${ds3_soc:-/dev/pvrsrvkm}" ;;\n    esac\n    # 0542: Exynos 2400 / 2400e (s5e9945) has an Xclipse 940.\n    if [ -z "$ds3_gpu_num" ] && [ -z "$ds3_gpu_kind" ]; then\n        case $ds3_soc in s5e9945*) ds3_gpu_kind=xclipse; ds3_how="Xclipse 940: $ds3_soc" ;; esac\n    fi\n'), ('case $ds3_gpu_kind in mali|powervr) ds3_preset_auto=low ;; esac\n', 'case $ds3_gpu_kind in mali|powervr|xclipse) ds3_preset_auto=low ;; esac\n'), ('case $ds3_gpu_kind in mali|powervr|xclipse) ds3_preset_auto=low ;; esac\n', 'case $ds3_gpu_kind in mali|powervr|xclipse) ds3_preset_auto=low ;; esac\n    # 0543 (experiment): lower texture budget ceiling on Xclipse. BB_XCLIPSE_GC_BUDGET_MB=0 turns it off.\n    ds3_xcap=${BB_XCLIPSE_GC_BUDGET_MB:-2048}\n    if [ "$ds3_gpu_kind" = xclipse ] && [ "$ds3_xcap" -gt 0 ] && [ "${BB_GC_BUDGET_MB:-999999}" -gt "$ds3_xcap" ]; then\n        export BB_GC_BUDGET_MB="$ds3_xcap"\n        echo "Texture budget: capped to $ds3_xcap MB for Xclipse (0543)"\n    fi\n')]
+          src, dst = sys.argv[1], sys.argv[2]
+          z = zipfile.ZipFile(src)
+          old = z.read('assets/runtime.payload')
+          tin = tarfile.open(fileobj=io.BytesIO(old), mode='r:gz')
+          buf = io.BytesIO()
+          tout = tarfile.open(fileobj=buf, mode='w:gz', format=tarfile.GNU_FORMAT)
+          done = False
+          for m in tin.getmembers():
+              data = tin.extractfile(m).read() if m.isfile() else None
+              if m.name.lstrip('./') == 'bbport/run-bionic.sh':
+                  s = data.decode()
+                  for a, b in EDITS:
+                      if s.count(a) != 1:
+                          sys.exit('anchor not found once, this APK differs: ' + a.strip())
+                      s = s.replace(a, b)
+                  data = s.encode()
+                  m.size = len(data)
+                  open('run-bionic.sh', 'wb').write(data)
+                  done = True
+              tout.addfile(m, io.BytesIO(data) if data is not None else None)
+          tout.close()
+          if not done:
+              sys.exit('bbport/run-bionic.sh not in runtime.p
