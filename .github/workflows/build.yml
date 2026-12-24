@@ -54,4 +54,33 @@ jobs:
               tout.addfile(m, io.BytesIO(data) if data is not None else None)
           tout.close()
           if not done:
-              sys.exit('bbport/run-bionic.sh not in runtime.p
+              sys.exit('bbport/run-bionic.sh not in runtime.payload')
+          new = buf.getvalue()
+          h0, h1 = (hashlib.sha256(x).hexdigest().encode() for x in (old, new))
+          out = zipfile.ZipFile(dst, 'w')
+          for i in z.infolist():
+              n = i.filename
+              if n.startswith('META-INF/') and n.endswith(('.SF', '.RSA', '.DSA', '.EC', 'MANIFEST.MF')):
+                  continue
+              data = new if n == 'assets/runtime.payload' else z.read(n)
+              if n.startswith('assets/') and h0 in data:
+                  data = data.replace(h0, h1)
+                  print('updated payload hash in', n)
+              out.writestr(i, data, compress_type=i.compress_type)
+          out.close()
+          PY
+          sh -n run-bionic.sh
+
+      - name: Align and sign
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/zipalign" -f -p 4 unsigned.apk aligned.apk
+          keytool -genkeypair -keystore ks.p12 -storetype PKCS12 -alias ds3 -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname CN=dev -storepass android123 -keypass android123
+          "$BT/apksigner" sign --ks ks.p12 --ks-pass pass:android123 --out ds3-v0.5-xclipse.apk aligned.apk
+          "$BT/apksigner" verify ds3-v0.5-xclipse.apk
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ds3-v0.5-xclipse
+          path: ds3-v0.5-xclipse.apk
